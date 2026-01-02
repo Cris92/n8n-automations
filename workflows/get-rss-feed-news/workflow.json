@@ -1,0 +1,504 @@
+{
+  "name": "Get RSS Feed News",
+  "nodes": [
+    {
+      "parameters": {
+        "url": "https://techcrunch.com/feed/",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        -64,
+        -240
+      ],
+      "id": "1cea500c-32cb-4b4c-a804-ee01254c6f0f",
+      "name": "Tech Crunch",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "http://pixelrobots.co.uk/feed",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        -80,
+        96
+      ],
+      "id": "21056cfe-748c-406f-8831-b6708935ad99",
+      "name": "Pixel Robot",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "http://blog.cavelab.dev/index.xml",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        -80,
+        -80
+      ],
+      "id": "fd112bae-7825-47ed-8878-f27a7e77c9e9",
+      "name": "CaveLab",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "command": "=/opt/copilot/scripts/recap_feed.sh <<'EOF'\n{{ $json.prompt }}\nEOF\n"
+      },
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        -192
+      ],
+      "id": "f9a0f1c6-8fb5-461f-947b-a02ae36e6b3c",
+      "name": "Execute a command",
+      "credentials": {
+        "sshPassword": {
+          "id": "goQeRrF6Xo0kXXhq",
+          "name": "copilot node"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        528,
+        -112
+      ],
+      "id": "0800ba03-468b-4af9-a515-37f806395170",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * Filtra notizie pubblicate \"ieri\" (timezone Europe/Rome) e genera:\n * - should_call_copilot\n * - prompt (se count>0)\n * - html_fallback (se count==0)\n */\n\nconst TZ = 'Europe/Rome';\nconst merged = items.map(i => i.json);\n\nfunction toYMDInTZ(dateInput, tz) {\n  const d = new Date(dateInput);\n  if (isNaN(d.getTime())) return null;\n\n  return new Intl.DateTimeFormat('en-CA', {\n    timeZone: tz,\n    year: 'numeric',\n    month: '2-digit',\n    day: '2-digit',\n  }).format(d);\n}\n\n// Prende i \"parts\" (Y/M/D) di \"oggi\" nel TZ\nfunction getYMDPartsInTZ(date, tz) {\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: tz,\n    year: 'numeric',\n    month: '2-digit',\n    day: '2-digit',\n  }).formatToParts(date);\n\n  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));\n  return { y: Number(map.year), m: Number(map.month), d: Number(map.day) };\n}\n\n// Calcola \"ieri\" nel TZ in modo corretto anche a mezzanotte:\n// - crea un anchor a mezzogiorno UTC del giorno \"oggi nel TZ\"\n// - sottrae 1 giorno\n// - formatta in TZ -> ottieni la data di ieri nel TZ\nfunction yesterdayYMDInTZ(now, tz) {\n  const { y, m, d } = getYMDPartsInTZ(now, tz);\n  const anchorUtcNoon = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));\n  const yesterdayUtcNoon = new Date(anchorUtcNoon.getTime() - 24 * 60 * 60 * 1000);\n  return toYMDInTZ(yesterdayUtcNoon, tz);\n}\n\nconst now = new Date();\nconst yesterdayYMD = yesterdayYMDInTZ(now, TZ);\n\n// data \"umana\" (dd/mm/yyyy) di ieri nel TZ\nconst humanDate = new Intl.DateTimeFormat('it-IT', {\n  timeZone: TZ,\n  year: 'numeric',\n  month: '2-digit',\n  day: '2-digit',\n}).format(new Date(Date.now() - 24 * 60 * 60 * 1000)); // solo per display, non per filtro\n\n// Normalizza articoli\nconst normalized = merged.map(it => {\n  const rawDate = it.pubDate || it.isoDate || it.date || it.published || null;\n  const ymd = rawDate ? toYMDInTZ(rawDate, TZ) : null;\n\n  return {\n    feed: (it.feed || it.source || it.feedName || 'Senza feed').toString().trim(),\n    title: (it.title || '').toString().trim(),\n    link: (it.link || it.url || '').toString().trim(),\n    ymd,\n    snippet: (it.contentSnippet || it.content || it.summary || it.description || '')\n      .toString()\n      .replace(/\\s+/g, ' ')\n      .trim(),\n  };\n});\n\n// SOLO ieri (nel TZ corretto)\nconst articles = normalized.filter(a => a.ymd === yesterdayYMD && a.title && a.link);\n\n// fallback HTML\nconst html_fallback = `\n<div style=\"font-family: Arial, sans-serif; font-size: 14px; line-height: 1.5; color: #111;\">\n  <h2 style=\"margin: 0 0 8px 0;\">Riassunto Tech - Notizie di ieri (${humanDate})</h2>\n  <p style=\"margin: 0 0 12px 0;\">\n    Nessuna notizia pubblicata ieri nei feed monitorati.\n  </p>\n</div>\n`.trim();\n\nif (articles.length === 0) {\n  return [{\n    json: {\n      date_yesterday: yesterdayYMD,\n      count: 0,\n      should_call_copilot: false,\n      html_fallback,\n    }\n  }];\n}\n\n// testo per Copilot\nconst lines = articles.map((a, idx) => {\n  const snippet = a.snippet ? a.snippet.slice(0, 500) : '';\n  return [\n    `#${idx + 1}`,\n    `Feed: ${a.feed}`,\n    `Data: ${a.ymd}`,\n    `Titolo: ${a.title}`,\n    `Link: ${a.link}`,\n    snippet ? `Estratto: ${snippet}` : null\n  ].filter(Boolean).join('\\n');\n}).join('\\n\\n---\\n\\n');\n\nconst prompt = `\nGenera SOLO HTML (niente Markdown, niente testo fuori dall'HTML) per un'email di riepilogo.\n\nTitolo: \"Riassunto Tech - Notizie di ieri (${humanDate})\"\n\nREQUISITI OUTPUT:\n- HTML incollabile in email (usa <div>, <h2>, <p>, <table>), con inline CSS semplice.\nSezione 1: \"Riassunto completo\"\n- formato: elenco puntato (<ul><li>)\n- massimo 6–8 punti\n- ogni punto:\n  - titolo tematico in <strong>\n  - 1–2 frasi brevi e chiare\n- NO paragrafi lunghi\n- NO wall of text\n- Sezione 2: \"Dettaglio notizie\" (tabella) con colonne:\n  Feed | Titolo (cliccabile) | Link (visibile) | Breve riassunto (1-2 righe) | Data\n- Non racchiudere l'HTML in blocchi \\`\\`\\`html.\n- Non includere telemetria/usage.\n\nNOTIZIE (pubblicate ieri, ${yesterdayYMD}):\n${lines}\n`.trim();\n\nreturn [{\n  json: {\n    date_yesterday: yesterdayYMD,\n    count: articles.length,\n    should_call_copilot: true,\n    prompt,\n    html_fallback,\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        752,
+        -96
+      ],
+      "id": "5ec80963-52cd-4cef-a71a-043b8cd3a9ee",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "359216f8-8b9e-457d-b9b6-743f24f71317",
+              "leftValue": "={{ $json.should_call_copilot }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        960,
+        -96
+      ],
+      "id": "c53a0487-8b90-4e11-b4bf-0107a61e5062",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "fromEmail": "admin@cristiancaiazzo.com",
+        "toEmail": "caiazzocristian92@live.com",
+        "subject": "Riepilogo Feed tech",
+        "html": "={{$json.html}}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2000,
+        -96
+      ],
+      "id": "1f0e8570-2ceb-49d9-89c3-22ed785a3749",
+      "name": "Send email",
+      "webhookId": "9e24edf2-d131-4e9a-8849-c670434c8202",
+      "credentials": {
+        "smtp": {
+          "id": "JeDtSIQaQ3pc8qab",
+          "name": "admin@cristiancaiazzo.com"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1744,
+        -96
+      ],
+      "id": "8ad90769-6ecd-4ae9-a718-8aa59b776327",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d5ded104-4334-4bd8-a088-0d01d8cbb728",
+              "name": "html",
+              "value": "={{$json.stdout}}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1472,
+        -192
+      ],
+      "id": "dd66fc5d-c1b7-4dfc-88dc-35c7b92d050a",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d5ded104-4334-4bd8-a088-0d01d8cbb728",
+              "name": "html",
+              "value": "={{$json.html_fallback}}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1472,
+        -32
+      ],
+      "id": "30aafa27-bd8d-4cf9-9d6f-0bbbd49acef9",
+      "name": "Edit Fields1"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "144468d6-eb2b-4ed8-b072-d8091d8c4570",
+              "name": "feed",
+              "value": "TechCrunch",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        -240
+      ],
+      "id": "90fe7665-b323-445d-ac24-e25c82340463",
+      "name": "Edit Fields2"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "144468d6-eb2b-4ed8-b072-d8091d8c4570",
+              "name": "feed",
+              "value": "CaveLab",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        -80
+      ],
+      "id": "8c32ffb3-7e8e-46cf-8de4-80bc9695a04c",
+      "name": "Edit Fields3"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "144468d6-eb2b-4ed8-b072-d8091d8c4570",
+              "name": "feed",
+              "value": "PixelRobot",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        96
+      ],
+      "id": "03299a89-a955-45c1-8ee0-405a5d32b2f0",
+      "name": "Edit Fields4"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "31 0 * * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -544,
+        -80
+      ],
+      "id": "5ac93ee3-9f4d-4657-b5e3-cd8ff3ec18d3",
+      "name": "Schedule Trigger1"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Pixel Robot": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tech Crunch": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CaveLab": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a command": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Execute a command",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Edit Fields1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        []
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields1": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields2": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields3": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Edit Fields4": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger1": {
+      "main": [
+        [
+          {
+            "node": "Tech Crunch",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Pixel Robot",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "CaveLab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "timeSavedMode": "fixed",
+    "timezone": "Europe/Rome",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "21431862-1713-4c73-bfa4-ccd043b1e31c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "7bb3441a31b3975fd5a57849d9b23ca807511a98aec4d021ee2fd4f41573a01b"
+  },
+  "id": "3ADl16MwgrUMameO",
+  "tags": [
+    {
+      "updatedAt": "2025-12-20T22:56:48.099Z",
+      "createdAt": "2025-12-20T22:56:48.099Z",
+      "id": "lmh5Ze4GZNKfiKOj",
+      "name": "News"
+    }
+  ]
+}
